@@ -1,0 +1,404 @@
+name: App Luces
+on:
+  push:
+    paths: ['.github/workflows/app.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Crear archivos
+        run: |
+          mkdir -p src/com/misluces res/values res/drawable
+          cat > AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.misluces">
+            <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
+            <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30"/>
+            <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="30"/>
+            <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30"/>
+            <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+            <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation"/>
+            <uses-feature android:name="android.hardware.bluetooth_le" android:required="true"/>
+            <application android:label="Control Luces" android:icon="@drawable/ic_control" android:allowBackup="false"
+                android:theme="@android:style/Theme.Material.Dialog.NoActionBar">
+              <activity android:name=".Main" android:exported="false" android:launchMode="singleTask"
+                  android:excludeFromRecents="true" android:configChanges="orientation|screenSize|keyboardHidden"/>
+          EOF
+          icono() {
+            cat >> AndroidManifest.xml <<EOF
+              <activity-alias android:name=".$1" android:targetActivity=".Main" android:exported="true"
+                  android:label="$2" android:icon="@drawable/ic_$3">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity-alias>
+          EOF
+            echo "<resources><color name=\"$3\">$4</color></resources>" > res/values/$3.xml
+            cat > res/drawable/ic_$3.xml <<EOF
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+            <background android:drawable="@color/$3"/>
+            <foreground android:drawable="@drawable/foco"/>
+          </adaptive-icon>
+          EOF
+          }
+          icono Control "Control Luces" control "#1E6FD9"
+          icono Fuera "Luces Fuera" fuera "#30343F"
+          icono Listas "Luces Listas" listas "#E0A100"
+          icono Morado "Modo Morado" morado "#7A1FD1"
+          icono Cine "Modo Cine" cine "#B5381B"
+          echo '</application></manifest>' >> AndroidManifest.xml
+          cat > res/drawable/foco.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp"
+              android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#FFFFFF"
+                android:pathData="M54,28a18,18 0 0,0 -9,33.6V66h18v-4.4A18,18 0 0,0 54,28zM46,69h16v4h-16zM49,76h10v3h-10z"/>
+          </vector>
+          EOF
+          cat > src/com/misluces/Ordenes.java <<'EOF'
+          package com.misluces;
+
+          import java.text.Normalizer;
+          import java.util.*;
+          import java.util.regex.*;
+
+          /** Traduce frases e íconos a las órdenes del protocolo A (ELK-BLEDOB). */
+          class Ordenes {
+            static final Map<String, int[]> COLORES = new LinkedHashMap<>();
+            static {
+              COLORES.put("rojo", new int[]{255, 0, 0});
+              COLORES.put("verde", new int[]{0, 255, 0});
+              COLORES.put("azul", new int[]{0, 0, 255});
+              COLORES.put("blanco", new int[]{255, 255, 255});
+              COLORES.put("amarillo", new int[]{255, 180, 0});
+              COLORES.put("naranja", new int[]{255, 70, 0});
+              COLORES.put("morado", new int[]{140, 0, 255});
+              COLORES.put("violeta", new int[]{140, 0, 255});
+              COLORES.put("rosado", new int[]{255, 40, 120});
+              COLORES.put("rosa", new int[]{255, 40, 120});
+              COLORES.put("celeste", new int[]{0, 180, 255});
+              COLORES.put("turquesa", new int[]{0, 255, 170});
+            }
+
+            static byte[] b(int... v) {
+              byte[] r = new byte[v.length];
+              for (int i = 0; i < v.length; i++) r[i] = (byte) v[i];
+              return r;
+            }
+            static byte[] encender() { return b(0x7e, 0, 4, 0xf0, 0, 1, 0xff, 0, 0xef); }
+            static byte[] apagar() { return b(0x7e, 0, 4, 0, 0, 0, 0xff, 0, 0xef); }
+            static byte[] color(int[] c) { return b(0x7e, 0, 5, 3, c[0], c[1], c[2], 0, 0xef); }
+            static byte[] brillo(int n) { return b(0x7e, 0, 1, n, 0, 0, 0, 0, 0xef); }
+
+            /** Órdenes de cada ícono; null significa "escuchar la voz". */
+            static List<byte[]> deIcono(String icono) {
+              switch (icono) {
+                case "Fuera": return Arrays.asList(apagar());
+                case "Listas": return Arrays.asList(encender());
+                // Modos: cambia aquí el color y el brillo (1 a 100).
+                case "Morado": return Arrays.asList(encender(), color(COLORES.get("morado")), brillo(100));
+                case "Cine": return Arrays.asList(encender(), color(COLORES.get("naranja")), brillo(15));
+                default: return null;
+              }
+            }
+
+            /** Órdenes de una frase; null si no la reconoce. */
+            static List<byte[]> deFrase(String frase) {
+              String t = Normalizer.normalize(frase.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+                  .replaceAll("\\p{M}", "");
+              if (hay(t, "apaga\\w*|apague\\w*|desactiva\\w*")) return Arrays.asList(apagar());
+              Matcher n = Pattern.compile("\\b(\\d{1,3})\\b").matcher(t);
+              if (hay(t, "brillo|intensidad") && n.find())
+                return Arrays.asList(brillo(Math.max(1, Math.min(100, Integer.parseInt(n.group(1))))));
+              for (Map.Entry<String, int[]> c : COLORES.entrySet())
+                if (hay(t, c.getKey() + "(s|es)?")) return Arrays.asList(encender(), color(c.getValue()));
+              if (hay(t, "encend\\w*|enciend\\w*|prend\\w*|activa\\w*")) return Arrays.asList(encender());
+              return null;
+            }
+            static boolean hay(String t, String palabras) {
+              return Pattern.compile("\\b(" + palabras + ")\\b").matcher(t).find();
+            }
+          }
+          EOF
+          cat > src/com/misluces/Main.java <<'EOF'
+          package com.misluces;
+
+          import android.Manifest;
+          import android.app.*;
+          import android.bluetooth.*;
+          import android.bluetooth.le.*;
+          import android.content.*;
+          import android.content.pm.PackageManager;
+          import android.os.*;
+          import android.speech.RecognizerIntent;
+          import android.view.View;
+          import android.widget.*;
+          import java.util.*;
+
+          @SuppressWarnings({"deprecation", "MissingPermission"})
+          public class Main extends Activity {
+            static final UUID SERVICIO = UUID.fromString("0000fff0-0000-1000-8000-00805f9b34fb");
+            static final UUID CANAL = UUID.fromString("0000fff3-0000-1000-8000-00805f9b34fb");
+            static final int PERMISOS = 1, ENCENDER_BT = 2, VOZ = 3;
+
+            final Handler h = new Handler(Looper.getMainLooper());
+            final Map<String, ScanResult> vistos = new LinkedHashMap<>();
+            TextView estado;
+            LinearLayout botones;
+            BluetoothAdapter bt;
+            BluetoothGatt gatt;
+            BluetoothLeScanner escaner;
+            List<byte[]> ordenes;
+            String direccion;
+            int indice, intento;
+
+            @Override protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              int p = (int) (24 * getResources().getDisplayMetrics().density);
+              LinearLayout caja = new LinearLayout(this);
+              caja.setOrientation(LinearLayout.VERTICAL);
+              caja.setPadding(p, p, p, p);
+              estado = new TextView(this);
+              estado.setTextSize(18);
+              caja.addView(estado);
+              botones = new LinearLayout(this);
+              boton("Reintentar", v -> empezar());
+              boton("Cerrar", v -> finishAndRemoveTask());
+              caja.addView(botones);
+              setContentView(caja);
+              empezar();
+            }
+            void boton(String texto, View.OnClickListener accion) {
+              Button x = new Button(this);
+              x.setText(texto);
+              x.setOnClickListener(accion);
+              botones.addView(x);
+            }
+            @Override protected void onNewIntent(Intent i) {
+              super.onNewIntent(i);
+              setIntent(i);
+              empezar();
+            }
+            @Override protected void onDestroy() {
+              limpiar();
+              super.onDestroy();
+            }
+
+            void decir(String t) { estado.setText(t); }
+            void fallar(String t) {
+              limpiar();
+              decir(t);
+              botones.setVisibility(View.VISIBLE);
+            }
+            void limpiar() {
+              h.removeCallbacksAndMessages(null);
+              pararEscaneo();
+              cerrarGatt();
+            }
+            void cerrarGatt() {
+              if (gatt == null) return;
+              gatt.disconnect();
+              gatt.close();
+              gatt = null;
+            }
+
+            // 1. Permisos y Bluetooth
+            void empezar() {
+              limpiar();
+              botones.setVisibility(View.GONE);
+              String[] pide = Build.VERSION.SDK_INT >= 31
+                  ? new String[]{Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT}
+                  : new String[]{Manifest.permission.ACCESS_FINE_LOCATION};
+              for (String x : pide)
+                if (checkSelfPermission(x) != PackageManager.PERMISSION_GRANTED) {
+                  decir("Necesito permiso para usar el Bluetooth.");
+                  requestPermissions(pide, PERMISOS);
+                  return;
+                }
+              bt = ((BluetoothManager) getSystemService(BLUETOOTH_SERVICE)).getAdapter();
+              if (bt == null) { fallar("Este teléfono no tiene Bluetooth."); return; }
+              if (!bt.isEnabled()) {
+                decir("Activa el Bluetooth.");
+                startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), ENCENDER_BT);
+                return;
+              }
+              ComponentName c = getIntent().getComponent();
+              String n = c == null ? "" : c.getClassName();
+              ordenes = Ordenes.deIcono(n.substring(n.lastIndexOf('.') + 1));
+              if (ordenes != null) { enviar(); return; }
+              decir("Te escucho...");
+              // Pausa corta para que Google Assistant suelte el micrófono.
+              h.postDelayed(this::escuchar, 600);
+            }
+            @Override public void onRequestPermissionsResult(int r, String[] p, int[] g) {
+              if (g.length == 0) return;
+              for (int x : g)
+                if (x != PackageManager.PERMISSION_GRANTED) {
+                  fallar("Sin ese permiso no puedo hablar con las luces. Actívalo en Ajustes > Apps > Control Luces.");
+                  return;
+                }
+              empezar();
+            }
+
+            // 2. Voz
+            void escuchar() {
+              Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-HN");
+              i.putExtra(RecognizerIntent.EXTRA_PROMPT, "¿Qué hago con las luces?");
+              try { startActivityForResult(i, VOZ); }
+              catch (ActivityNotFoundException e) { fallar("Instala o activa la app de Google para usar la voz."); }
+            }
+            @Override protected void onActivityResult(int r, int res, Intent d) {
+              if (r == ENCENDER_BT) {
+                if (res == RESULT_OK) empezar(); else fallar("El Bluetooth está apagado.");
+              } else if (r == VOZ) {
+                List<String> frases = d == null ? null : d.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                if (res != RESULT_OK || frases == null || frases.isEmpty()) { fallar("No te escuché."); return; }
+                for (String f : frases) {
+                  ordenes = Ordenes.deFrase(f);
+                  if (ordenes != null) { enviar(); return; }
+                }
+                fallar("Escuché \"" + frases.get(0) + "\", pero no conozco esa orden.");
+              }
+            }
+
+            // 3. Encontrar las luces (solo busca la primera vez o si falla la conexión)
+            void enviar() {
+              indice = 0;
+              intento = 0;
+              direccion = getPreferences(MODE_PRIVATE).getString("luces", null);
+              if (direccion == null) buscar(); else conectar(bt.getRemoteDevice(direccion));
+            }
+            final ScanCallback alEscanear = new ScanCallback() {
+              @Override public void onScanResult(int t, ScanResult r) {
+                if (escaner == null) return;
+                String dir = r.getDevice().getAddress();
+                if (direccion != null) {
+                  if (dir.equals(direccion)) { h.removeCallbacksAndMessages(null); pararEscaneo(); conectar(r.getDevice()); }
+                  return;
+                }
+                if (nombre(r).startsWith("ELK-")) vistos.put(dir, r);
+              }
+              @Override public void onScanFailed(int e) { fallar("No pude buscar las luces (error " + e + ")."); }
+            };
+            static String nombre(ScanResult r) {
+              String n = r.getScanRecord() == null ? null : r.getScanRecord().getDeviceName();
+              if (n == null) n = r.getDevice().getName();
+              return n == null ? "" : n;
+            }
+            void buscar() {
+              decir("Buscando las luces...");
+              vistos.clear();
+              escaner = bt.getBluetoothLeScanner();
+              if (escaner == null) { fallar("El Bluetooth está apagado."); return; }
+              escaner.startScan(null, new ScanSettings.Builder()
+                  .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build(), alEscanear);
+              h.postDelayed(this::elegir, 6000);
+            }
+            void pararEscaneo() {
+              if (escaner != null && bt.isEnabled()) escaner.stopScan(alEscanear);
+              escaner = null;
+            }
+            void elegir() {
+              pararEscaneo();
+              List<ScanResult> l = new ArrayList<>(vistos.values());
+              if (l.isEmpty()) {
+                fallar("No encontré las luces. Cierra LotusLamp X y la página, y acércate."
+                    + (Build.VERSION.SDK_INT < 31 ? " Activa también la ubicación." : ""));
+                return;
+              }
+              if (l.size() == 1) { guardar(l.get(0)); return; }
+              Collections.sort(l, (a, b) -> b.getRssi() - a.getRssi());
+              String[] textos = new String[l.size()];
+              for (int i = 0; i < textos.length; i++)
+                textos[i] = nombre(l.get(i)) + "  " + l.get(i).getDevice().getAddress();
+              new AlertDialog.Builder(this).setTitle("¿Cuáles son tus luces? (la primera es la más cercana)")
+                  .setItems(textos, (d, i) -> guardar(l.get(i)))
+                  .setOnCancelListener(d -> finishAndRemoveTask()).show();
+            }
+            void guardar(ScanResult r) {
+              direccion = r.getDevice().getAddress();
+              getPreferences(MODE_PRIVATE).edit().putString("luces", direccion).apply();
+              conectar(r.getDevice());
+            }
+
+            // 4. Conectar, mandar las órdenes y cerrar
+            void conectar(BluetoothDevice d) {
+              decir("Conectando...");
+              cerrarGatt();
+              gatt = d.connectGatt(this, false, alConectar, BluetoothDevice.TRANSPORT_LE);
+              h.postDelayed(this::falloConexion, 8000);
+            }
+            void falloConexion() {
+              h.removeCallbacksAndMessages(null);
+              cerrarGatt();
+              if (++intento == 1) h.postDelayed(() -> conectar(bt.getRemoteDevice(direccion)), 400);
+              else if (intento == 2) buscar();
+              else fallar("No pude conectar. Cierra LotusLamp X y la página, y acércate a las luces.");
+            }
+            final BluetoothGattCallback alConectar = new BluetoothGattCallback() {
+              @Override public void onConnectionStateChange(BluetoothGatt g, int s, int nuevo) {
+                h.post(() -> {
+                  if (g != gatt) return;
+                  if (s == BluetoothGatt.GATT_SUCCESS && nuevo == BluetoothProfile.STATE_CONNECTED) g.discoverServices();
+                  else falloConexion();
+                });
+              }
+              @Override public void onServicesDiscovered(BluetoothGatt g, int s) {
+                h.post(() -> { if (g == gatt) escribir(); });
+              }
+              @Override public void onCharacteristicWrite(BluetoothGatt g, BluetoothGattCharacteristic c, int s) {
+                h.post(() -> {
+                  if (g != gatt) return;
+                  if (s != BluetoothGatt.GATT_SUCCESS) { falloConexion(); return; }
+                  indice++;
+                  h.postDelayed(Main.this::escribir, 150);
+                });
+              }
+            };
+            void escribir() {
+              if (gatt == null) return;
+              if (indice >= ordenes.size()) {
+                limpiar();
+                finishAndRemoveTask();
+                return;
+              }
+              BluetoothGattService s = gatt.getService(SERVICIO);
+              BluetoothGattCharacteristic c = s == null ? null : s.getCharacteristic(CANAL);
+              if (c == null) { falloConexion(); return; }
+              c.setWriteType((c.getProperties() & BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+                  ? BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                  : BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+              c.setValue(ordenes.get(indice));
+              if (!gatt.writeCharacteristic(c)) falloConexion();
+            }
+          }
+          EOF
+      - name: Compilar
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null || true
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+          mkdir -p clases
+          "$BT/aapt2" compile --dir res -o res.zip
+          "$BT/aapt2" link -I "$JAR" --manifest AndroidManifest.xml --min-sdk-version 26 --target-sdk-version 34 \
+            --version-code "$GITHUB_RUN_NUMBER" --version-name "1.$GITHUB_RUN_NUMBER" -o base.apk res.zip
+          javac -encoding UTF-8 --release 11 -cp "$JAR" -d clases src/com/misluces/*.java
+          find clases -name '*.class' -print0 | xargs -0 "$BT/d8" --min-api 26 --lib "$JAR" --output .
+          zip -j base.apk classes.dex
+          "$BT/zipalign" -f 4 base.apk alineada.apk
+          keytool -genkeypair -keystore llave.p12 -storetype PKCS12 -storepass misluces -alias luces \
+            -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Mis Luces"
+          "$BT/apksigner" sign --ks llave.p12 --ks-pass pass:misluces --out ControlLuces.apk alineada.apk
+          "$BT/apksigner" verify ControlLuces.apk
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete app --yes --cleanup-tag || true
+          gh release create app ControlLuces.apk --target "$GITHUB_SHA" --title "Control Luces" --notes "Descarga ControlLuces.apk"
