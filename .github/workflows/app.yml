@@ -45,7 +45,7 @@ jobs:
           </adaptive-icon>
           EOF
           }
-          icono Control "Camo" control "#1E6FD9"
+          icono Control "Control Luces" control "#1E6FD9"
           icono Fuera "Luces Fuera" fuera "#30343F"
           icono Listas "Luces Listas" listas "#E0A100"
           icono Morado "Modo Morado" morado "#7A1FD1"
